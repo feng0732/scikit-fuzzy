@@ -7,6 +7,68 @@ from scipy.spatial.distance import cdist
 from .normalize_columns import normalize_columns, normalize_power_columns
 
 
+def _membership_from_distances(d, m):
+    """
+    Fuzzy c-means membership update from a distance matrix.
+
+    The membership of observation ``j`` to cluster ``i`` is
+
+        u[i, j] = d[i, j] ** (-2 / (m - 1))
+                  / sum_k d[k, j] ** (-2 / (m - 1))
+
+    which depends only on the *ratios* of the distances within a column.
+    A common multiplicative rescaling of every distance (e.g. expressing
+    the same point cloud in a different length unit, with the centers
+    converted by the same factor) therefore leaves the memberships
+    unchanged in exact arithmetic.
+
+    Distances that are exactly zero mean the observation coincides with
+    one or more centers.  Such columns are handled explicitly: membership
+    mass is shared equally among the coincident (zero-distance) centers
+    and is zero for every other center.  This preserves the correct soft
+    assignment meaning instead of letting an absolute numerical floor
+    flatten all distances to the same value.
+
+    Parameters
+    ----------
+    d : 2d array (C x N)
+        Distances from each of N observations to each of C centers, in
+        whatever units the data and centers use.  Non-negative.
+    m : float
+        Fuzziness exponent, must be greater than 1.
+
+    Returns
+    -------
+    u : 2d array (C x N)
+        Fuzzy partition matrix; each column sums to 1.
+    """
+    d = np.asarray(d, dtype=np.float64)
+    c, n = d.shape
+    u = np.zeros((c, n), dtype=np.float64)
+
+    zero_mask = d == 0.0
+    zero_columns = zero_mask.any(axis=0)
+
+    if not zero_columns.any():
+        # No exact coincidences: the established numerically safe
+        # normalization is purely relative within each column and hence
+        # invariant to a common change of units.
+        return normalize_power_columns(d, -2.0 / (m - 1.0))
+
+    non_zero_columns = ~zero_columns
+    if non_zero_columns.any():
+        u[:, non_zero_columns] = normalize_power_columns(
+            d[:, non_zero_columns], -2.0 / (m - 1.0))
+
+    # Exact-coincidence columns: distribute the unit membership mass
+    # evenly across all centers located at the observation.
+    for j in np.flatnonzero(zero_columns):
+        coincident = np.flatnonzero(zero_mask[:, j])
+        u[coincident, j] = 1.0 / coincident.size
+
+    return u
+
+
 def _cmeans0(data, u_old, c, m, metric):
     """
     Single step in generic fuzzy c-means clustering algorithm.
@@ -26,12 +88,16 @@ def _cmeans0(data, u_old, c, m, metric):
     data = data.T
     cntr = um.dot(data) / np.atleast_2d(um.sum(axis=1)).T
 
+    # Distances are kept in the original data units; memberships are
+    # computed from scale-invariant distance ratios below.  Applying an
+    # absolute floor here would make the result depend on the unit used
+    # to express the data (and collapse memberships to equal weights for
+    # very small numerical scales).
     d = _distance(data, cntr, metric)
-    d = np.fmax(d, np.finfo(np.float64).eps)
 
     jm = (um * d ** 2).sum()
 
-    u = normalize_power_columns(d, - 2. / (m - 1))
+    u = _membership_from_distances(d, m)
 
     return cntr, u, jm, d
 
@@ -303,11 +369,13 @@ def _cmeans_predict0(test_data, cntr, u_old, c, m, metric):
     # For prediction, we do not recalculate cluster centers. The test_data is
     # forced to conform to the prior clustering.
 
+    # Keep distances in the units of test_data and cntr_trained; the
+    # membership update itself is scale invariant (see
+    # _membership_from_distances).
     d = _distance(test_data, cntr, metric)
-    d = np.fmax(d, np.finfo(np.float64).eps)
 
     jm = (um * d ** 2).sum()
 
-    u = normalize_power_columns(d, - 2. / (m - 1))
+    u = _membership_from_distances(d, m)
 
     return u, jm, d
