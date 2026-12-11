@@ -46,26 +46,27 @@ def normalize_power_columns(x, exponent):
 
     assert np.all(x >= 0.0)
 
+    # Own the working array: the caller's input is never modified, and the
+    # following steps are performed in place to avoid allocating a new
+    # full-sized temporary at every stage.
     x = x.astype(np.float64)
 
     # values in range [0, 1]
-    x = x/np.max(x, axis=0, keepdims=True)
+    x /= np.max(x, axis=0, keepdims=True)
 
     # values in range [eps, 1]
-    x = np.fmax(x, np.finfo(x.dtype).eps)
+    np.fmax(x, np.finfo(x.dtype).eps, out=x)
 
     if exponent < 0:
         # values in range [1, 1/eps]
         x /= np.min(x, axis=0, keepdims=True)
 
-        # values in range [1, (1/eps)**exponent] where exponent < 0
-        # this line might trigger an underflow warning
-        # if (1/eps)**exponent becomes zero, but that's ok
-        x = x**exponent
-    else:
-        # values in range [eps**exponent, 1] where exponent >= 0
-        x = x**exponent
+    # values in range [eps**exponent, (1/eps)**exponent] where exponent < 0
+    # this line might trigger an underflow warning
+    # if (1/eps)**exponent becomes zero, but that's ok
+    np.power(x, exponent, out=x)
 
-    result = normalize_columns(x)
+    # Normalize columns in place; x is an owned working array.
+    x /= np.sum(x, axis=0, keepdims=True)
 
-    return result
+    return x
